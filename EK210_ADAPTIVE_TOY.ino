@@ -1,20 +1,15 @@
-
 // SHAKE / TWIST / WHACK - reaction game for Arduino Uno
-// Libraries to install: "U8g2" by oliver, "Encoder" by Paul Stoffregen
-// Open the Serial Monitor at 9600 baud to see what the game is doing.
-//
 // Wiring
-//   Buttons:   pin -> button -> GND       green D10, blue D12, red A0, yellow D8, clear D6
-//   LEDs:      pin -> LED+, LED- -> GND   green D9,  blue D11, red D13, yellow D7, clear D5
-//   Encoder:   A -> D3, B -> D2, COMMON -> GND.  LED: D4 -> 220 ohm -> LED+, LED- -> GND
-//   Accelerometer and screen: SDA -> A4, SCL -> A5
+//   Buttons:   pin -> button -> GND       green D10, blue D12, red A0, yellow D8, white D6
+//   LEDs:      pin -> LED+, LED- -> GND   green D9,  blue D11, red D13, yellow D7, white D5
+//   Encoder:   CLK -> D4, DT -> D3, SW -> D2, + -> 5V, GND -> GND
+//   Accelerometer and screen: SDA -> A4, SCL -> A5 (accelerometer INT -> A3, not used)
 //   Sound board: TX -> A1, RX -> A2, UG -> GND, Vin -> 5V, GND -> GND
+//   Power: 12V battery -> power switch -> Vin
 //
-// Sound files on the sound board (.WAV): SHAKE, TWIST, GREEN, BLUE, RED, YELLOW, CLEAR,
+// Sound files on the sound board (.WAV): SHAKE, TWIST, GREEN, BLUE, RED, YELLOW, WHITE,
 // CORRECT, LOSE, LEVELUP, WIN
 //
-// Text written as F("...") is kept in flash memory instead of RAM. The Uno only has
-// 2 KB of RAM, so fixed text uses F() to save space.
 
 #include <Wire.h>
 #include <U8g2lib.h>
@@ -24,12 +19,12 @@
 // Pins (buttons, LEDs and colors are listed in the same order)
 const int BUTTON_PINS[] = {10, 12, A0, 8, 6};
 const int LED_PINS[]    = {9, 11, 13, 7, 5};
-const char* COLORS[]    = {"GREEN", "BLUE", "RED", "YELLOW", "CLEAR"};
+const char* COLORS[]    = {"GREEN", "BLUE", "RED", "YELLOW", "WHITE"};
 const int NUM_BUTTONS   = sizeof(BUTTON_PINS) / sizeof(BUTTON_PINS[0]);
-const int CLEAR_BUTTON  = 4;      // the clear button's place in the lists
-const int ENCODER_A     = 3;
-const int ENCODER_B     = 2;
-const int KNOB_LED      = 4;
+const int WHITE_BUTTON  = 4;      // the white button's place in the lists
+const int ENCODER_CLK   = 4;
+const int ENCODER_DT    = 3;
+const int ENCODER_SW    = 2;      // pressing the knob (wired, not used yet)
 const int SOUND_RX      = A1;     // from the sound board's TX
 const int SOUND_TX      = A2;     // to the sound board's RX
 const int MPU_ADDRESS   = 0x68;   // accelerometer
@@ -47,8 +42,8 @@ const int SHAKE_PEAKS_REQUIRED = 2;      // peaks needed...
 const int SHAKE_WINDOW_MS      = 600;    // ...within this many ms
 
 // Twist
-const int COUNTS_PER_REV        = 96;                         // one full turn of the knob
-const int TWIST_COUNTS_REQUIRED = COUNTS_PER_REV * 60 / 360;  // 60 degrees = 16 counts
+const int COUNTS_PER_REV        = 80;                         // one full turn (check with DEBUG_SENSORS)
+const int TWIST_COUNTS_REQUIRED = COUNTS_PER_REV * 60 / 360;  // 60 degrees (13 counts)
 
 // Timing (ms)
 const int DEBOUNCE_MS = 20;      // a press must last this long to count
@@ -58,7 +53,8 @@ const int IDLE_MS     = 300;     // everything must be still this long before a 
 const int SCREEN_MS   = 2000;    // how long the level and game over screens stay up
 const int FAILED_MS   = 1500;    // how long "Level Failed" stays up
 
-// true = print sensor values for the Serial Plotter instead of game messages
+// true = print sensor values for the Serial Plotter instead of game messages.
+// To check COUNTS_PER_REV: turn the knob one full turn and see how much "knob" changes.
 const bool DEBUG_SENSORS = false;
 
 // Screen and fonts
@@ -67,7 +63,7 @@ const uint8_t* FONT_BIG    = u8g2_font_logisoso22_tr;
 const uint8_t* FONT_MEDIUM = u8g2_font_helvB14_tr;
 const uint8_t* FONT_SMALL  = u8g2_font_6x10_tr;
 
-Encoder knob(ENCODER_A, ENCODER_B);
+Encoder knob(ENCODER_DT, ENCODER_CLK);   // D3 goes first: it can catch every step (interrupt pin)
 SoftwareSerial soundBoard(SOUND_RX, SOUND_TX);
 
 enum State { INIT, CALIBRATE, NEW_GAME, SHOW_PROMPT, WAIT_FOR_INPUT, WHACK_LIGHT, WHACK_WAIT,
@@ -142,11 +138,6 @@ unsigned long timeInState() {
 
 void setButtonLeds(bool on) {
   for (int i = 0; i < NUM_BUTTONS; i++) digitalWrite(LED_PINS[i], on);
-}
-
-void allLedsOff() {
-  setButtonLeds(false);
-  digitalWrite(KNOB_LED, LOW);
 }
 
 // Debounces the buttons and sets pressedButton when a new press happens
@@ -390,13 +381,13 @@ void updateSound() {
 void onSuccess() {
   score++;
   taskCount++;
-  allLedsOff();
+  setButtonLeds(false);
   say("Correct! Score: " + String(score));
   if (taskCount < LEVEL_TARGET) playSound("CORRECT");   // the last one plays LEVELUP instead
 }
 
 void onFailure(String reason) {
-  allLedsOff();
+  setButtonLeds(false);
   say("Fail: " + reason);
   playSound("LOSE");
   showScreen(F("Level Failed"), FONT_MEDIUM, 26, reason, FONT_SMALL, 50);
@@ -432,7 +423,6 @@ void startPrompt() {
   prompt = PROMPTS[random(3)];
   say("Prompt: " + prompt);
   setButtonLeds(false);
-  digitalWrite(KNOB_LED, prompt == "TWIST");    // the knob lights up for TWIST
   if (prompt == "WHACK") {
     for (int i = 0; i < NUM_BUTTONS; i++) whacked[i] = false;
     whackCount = 0;
@@ -475,8 +465,8 @@ void setup() {
     pinMode(BUTTON_PINS[i], INPUT_PULLUP);
     pinMode(LED_PINS[i], OUTPUT);
   }
-  pinMode(KNOB_LED, OUTPUT);
-  allLedsOff();
+  pinMode(ENCODER_SW, INPUT_PULLUP);
+  setButtonLeds(false);
   Wire.begin();
   Wire.setWireTimeout(25000, true);   // a loose wire can't freeze the game
   display.setI2CAddress(OLED_ADDRESS * 2);
@@ -601,23 +591,22 @@ void loop() {
     case RESTART_PROMPT:
       if (!askedPlayAgain) {
         if (everythingStill()) {                // wait until the player stops moving
-          say(F("Play again? CLEAR = yes, twist = no"));
+          say(F("Play again? WHITE = yes, twist = no"));
           showScreen(F("Play again?"), FONT_MEDIUM, 22,
-                     F("Press CLEAR = yes"), FONT_SMALL, 44,
+                     F("Press WHITE = yes"), FONT_SMALL, 44,
                      F("Twist knob = no"), FONT_SMALL, 58);
-          digitalWrite(LED_PINS[CLEAR_BUTTON], HIGH);
-          digitalWrite(KNOB_LED, HIGH);
+          digitalWrite(LED_PINS[WHITE_BUTTON], HIGH);
           resetInputs();
           askedPlayAgain = true;
         }
-      } else if (pressedButton == CLEAR_BUTTON) {
+      } else if (pressedButton == WHITE_BUTTON) {
         say(F("Restart"));
-        allLedsOff();
+        setButtonLeds(false);
         askedPlayAgain = false;
         goTo(NEW_GAME);
       } else if (twisted) {
         say(F("Quit"));
-        allLedsOff();
+        setButtonLeds(false);
         showScreen(F("BYE!"), FONT_BIG, 30,
                    F("Press RESET"), FONT_SMALL, 46,
                    F("to play again"), FONT_SMALL, 58);
@@ -629,4 +618,3 @@ void loop() {
       break;
   }
 }
-```
