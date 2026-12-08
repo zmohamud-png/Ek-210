@@ -383,7 +383,6 @@ void onSuccess() {
   taskCount++;
   setButtonLeds(false);
   say("Correct! Score: " + String(score));
-  if (taskCount < LEVEL_TARGET) playSound("CORRECT");   // the last one plays LEVELUP instead
 }
 
 void onFailure(String reason) {
