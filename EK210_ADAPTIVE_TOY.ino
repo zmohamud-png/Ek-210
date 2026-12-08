@@ -1,29 +1,4 @@
-It compiles, but flash is at 96%. That's too close to the limit, so I'll check what's using the space, and fix the two warnings.
 
-The biggest extra cost is turning a decimal number into text (about 1.1 KB), plus repeated text-building code. I'll trim those.
-
-The new version passes all 44 game and sound scenarios. Now the screen comparison: every frame drawn by the old version against every frame drawn by the new one.
-
-I cut the code from about 1,000 lines to 630 and went from 146 comment lines to about 50. The big `=====` header blocks are gone, replaced by short `// ---------- Screen ----------` style dividers.
-
-**The screens are unchanged.** I drew every screen from both the old and new versions with the real screen library and compared them. All 20 screen layouts match exactly: same words, fonts and positions, including the Level/Score bar, "Set it down, please" and "Twist knob = no".
-
-**The game also plays the same.** It passed all 44 simulated games, covering shake, twist, whack, losing, restarting, quitting and every sound. It compiles with no warnings, using 91% of flash and 69% of RAM.
-
-**What changed:**
-- **One screen function.** `showScreen()` replaces 11 separate screen functions. Each call lists its lines as *text, font, height*, so you can see what's on the screen right where it happens:
-  ```cpp
-  showScreen(F("Game Over"), FONT_MEDIUM, 26, scoreText(), FONT_MEDIUM, 54);
-  ```
-- **Simpler messages.** `say()` replaces four print functions and uses regular `String` text. The Serial Monitor messages are friendlier now, like `Prompt: SHAKE`, `Button: RED`, `Correct! Score: 3` and `Sound file missing: RED`.
-- **Simpler WHACK.** The next button is picked by trying random buttons until it finds one that hasn't been hit yet.
-- **Fewer pieces.** Screen-timing numbers are written right where they're used, and helpers merged where it made sense. The settings you'd tune (shake, twist, timing) are still named at the top, and the states are still the ones from your spec.
-
-**One thing to know:** `String` makes the code easier to read but takes more flash, so flash went from 86% to 91%. That's plenty for this game, but it's getting full if you add a lot more later.
-
-The file is saved as **reaction_game_beginner.ino**. Here's the full code:
-
-```cpp
 // SHAKE / TWIST / WHACK - reaction game for Arduino Uno
 // Libraries to install: "U8g2" by oliver, "Encoder" by Paul Stoffregen
 // Open the Serial Monitor at 9600 baud to see what the game is doing.
