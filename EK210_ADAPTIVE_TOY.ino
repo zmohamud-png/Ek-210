@@ -1,4 +1,7 @@
 // SHAKE / TWIST / WHACK - reaction game for Arduino Uno
+// Libraries to install: "U8g2" by oliver, "Encoder" by Paul Stoffregen
+// Open the Serial Monitor at 9600 baud to see what the game is doing.
+//
 // Wiring
 //   Buttons:   pin -> button -> GND       green D10, blue D12, red A0, yellow D8, white D6
 //   LEDs:      pin -> LED+, LED- -> GND   green D9,  blue D11, red D13, yellow D7, white D5
@@ -7,9 +10,11 @@
 //   Sound board: TX -> A1, RX -> A2, UG -> GND, Vin -> 5V, GND -> GND
 //   Power: 12V battery -> power switch -> Vin
 //
-// Sound files on the sound board (.WAV): SHAKE, TWIST, GREEN, BLUE, RED, YELLOW, WHITE,
-// CORRECT, LOSE, LEVELUP, WIN
+// Sound files on the sound board (.OGG): SHAKE, TWIST, GREEN, BLUE, RED, YELLOW, WHITE,
+// YOULOSE, LEVELUP, WIN
 //
+// Text written as F("...") is kept in flash memory instead of RAM. The Uno only has
+// 2 KB of RAM, so fixed text uses F() to save space.
 
 #include <Wire.h>
 #include <U8g2lib.h>
@@ -52,6 +57,9 @@ const int PAUSE_MS    = 1000;    // pause after a correct answer
 const int IDLE_MS     = 300;     // everything must be still this long before a prompt
 const int SCREEN_MS   = 2000;    // how long the level and game over screens stay up
 const int FAILED_MS   = 1500;    // how long "Level Failed" stays up
+
+// Sound files' type: "OGG" or "WAV"
+const char* SOUND_TYPE = "OGG";
 
 // true = print sensor values for the Serial Plotter instead of game messages.
 // To check COUNTS_PER_REV: turn the knob one full turn and see how much "knob" changes.
@@ -112,10 +120,7 @@ long knobAtStill = 0;
 
 // Sound
 bool soundPlaying = false;
-String currentSound = "";
-String nextSound = "";           // waiting to play after the current sound stops
-unsigned long stopTime = 0;
-String boardReply = "";
+String partialLine = "";         // the line the sound board is in the middle of sending
 unsigned long lastDebugPrint = 0;
 
 // Prints a game message to the Serial Monitor
@@ -331,49 +336,67 @@ bool everythingStill() {
   return millis() - stillSince >= IDLE_MS;
 }
 
-// ---------- Sound ----------
-// To play RED.WAV the Arduino sends "PRED     WAV" (name padded to 8 letters).
-// The board replies "play" when it starts, "done" when it ends, or "NoFile".
+// ---------- Sound (works the same way as the sound board test) ----------
+// To play RED.OGG the Arduino sends "PRED     OGG" (name padded to 8 letters).
+// The board repeats the command back, then says "play" when the sound starts,
+// "done" when it ends, or "NoFile" if there is no file with that name.
 
-void sendSound(String name) {
-  soundBoard.print("P" + name);
-  for (int i = name.length(); i < 8; i++) soundBoard.print(" ");
-  soundBoard.println("WAV");
-  currentSound = name;
-  soundPlaying = true;
+// Throws away anything the board sent earlier
+void clearReplies() {
+  while (soundBoard.available()) soundBoard.read();
+  partialLine = "";
 }
 
+// Returns the next full line from the sound board, or "" if no full line has arrived yet
+String nextBoardLine() {
+  while (soundBoard.available()) {
+    char c = soundBoard.read();
+    if (c == '\n') {
+      String line = partialLine;
+      partialLine = "";
+      if (line.length() > 0) return line;
+    } else if (c != '\r' && partialLine.length() < 40) {
+      partialLine += c;
+    }
+  }
+  return "";
+}
+
+// Waits for a line from the board that contains word1 or word2. Returns "" if none comes in time.
+// (The board repeats each command back first, so other lines are skipped.)
+String waitForReply(const char* word1, const char* word2, unsigned long timeoutMs) {
+  unsigned long start = millis();
+  while (millis() - start < timeoutMs) {
+    String line = nextBoardLine();
+    if (line.indexOf(word1) >= 0 || line.indexOf(word2) >= 0) return line;
+  }
+  return "";
+}
+
+// Starts a sound. If one is still playing, it is stopped first (the board ignores
+// a new sound while one is playing).
 void playSound(String name) {
   say("Sound: " + name);
   if (soundPlaying) {
-    soundBoard.println("q");     // stop the sound that's playing first
-    nextSound = name;            // updateSound() plays this once it has stopped
-    stopTime = millis();
-  } else {
-    sendSound(name);
+    soundBoard.println("q");                      // stop
+    waitForReply("done", "done", 200);            // the board says "done" when it has stopped
   }
+  clearReplies();
+  soundBoard.print("P" + name);                   // P + name padded to 8 letters + OGG
+  for (int i = name.length(); i < 8; i++) soundBoard.print(" ");
+  soundBoard.println(SOUND_TYPE);
+
+  String reply = waitForReply("play", "NoFile", 500);
+  soundPlaying = reply.indexOf("play") >= 0;
+  if (reply.indexOf("NoFile") >= 0) say("Sound file missing: " + name);
+  if (reply == "") say(F("Sound board not answering. Check TX -> A1, RX -> A2, UG -> GND."));
 }
 
-// Reads the sound board's replies and plays a waiting sound
+// Notices when the board says a sound has finished
 void updateSound() {
-  while (soundBoard.available()) {
-    char c = soundBoard.read();
-    if (c != '\n') {
-      if (boardReply.length() < 30) boardReply += c;
-    } else {
-      if (boardReply.indexOf("play") >= 0) soundPlaying = true;
-      if (boardReply.indexOf("done") >= 0) soundPlaying = false;
-      if (boardReply.indexOf("NoFile") >= 0) {
-        soundPlaying = false;
-        say("Sound file missing: " + currentSound);
-      }
-      boardReply = "";
-    }
-  }
-  if (nextSound != "" && (!soundPlaying || millis() - stopTime > 100)) {
-    sendSound(nextSound);
-    nextSound = "";
-  }
+  String line = nextBoardLine();
+  if (line.indexOf("done") >= 0) soundPlaying = false;
+  if (line.indexOf("play") >= 0) soundPlaying = true;     // a late "play" answer
 }
 
 // ---------- Game events ----------
@@ -388,7 +411,7 @@ void onSuccess() {
 void onFailure(String reason) {
   setButtonLeds(false);
   say("Fail: " + reason);
-  playSound("LOSE");
+  playSound("YOULOSE");
   showScreen(F("Level Failed"), FONT_MEDIUM, 26, reason, FONT_SMALL, 50);
   goTo(FAILURE);
 }
@@ -427,7 +450,7 @@ void startPrompt() {
     whackCount = 0;
     goTo(WHACK_LIGHT);
   } else {
-    playSound(prompt);                          // SHAKE.WAV or TWIST.WAV
+    playSound(prompt);                          // SHAKE.OGG or TWIST.OGG
     showPrompt(prompt + "!", "");
     resetInputs();
     goTo(WAIT_FOR_INPUT);
@@ -439,9 +462,9 @@ void lightNextButton() {
   do {
     litButton = random(NUM_BUTTONS);
   } while (whacked[litButton]);
-  digitalWrite(LED_PINS[litButton], HIGH);
   say("Light: " + String(COLORS[litButton]));
-  playSound(COLORS[litButton]);                 // GREEN.WAV, BLUE.WAV, ...
+  playSound(COLORS[litButton]);                 // GREEN.OGG, BLUE.OGG, ...
+  digitalWrite(LED_PINS[litButton], HIGH);      // light it once the sound has started
   showPrompt(F("WHACK!"), COLORS[litButton]);
 }
 
