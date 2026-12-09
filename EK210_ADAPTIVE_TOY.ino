@@ -1,21 +1,3 @@
-// SHAKE / TWIST / WHACK - reaction game for Arduino Uno
-// Libraries to install: "U8g2" by oliver, "Encoder" by Paul Stoffregen
-// Open the Serial Monitor at 9600 baud to see what the game is doing.
-//
-// Wiring
-//   Buttons:   pin -> button -> GND       green D10, blue D12, red A0, yellow D8, white D6
-//   LEDs:      pin -> LED+, LED- -> GND   green D9,  blue D11, red D13, yellow D7, white D5
-//   Encoder:   CLK -> D4, DT -> D3, SW -> D2, + -> 5V, GND -> GND
-//   Accelerometer and screen: SDA -> A4, SCL -> A5 (accelerometer INT -> A3, not used)
-//   Sound board: TX -> A1, RX -> A2, UG -> GND, Vin -> 5V, GND -> GND
-//   Power: 12V battery -> power switch -> Vin
-//
-// Sound files on the sound board (.OGG): SHAKE, TWIST, GREEN, BLUE, RED, YELLOW, WHITE,
-// YOULOSE, LEVELUP, WIN
-//
-// Text written as F("...") is kept in flash memory instead of RAM. The Uno only has
-// 2 KB of RAM, so fixed text uses F() to save space.
-
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <Encoder.h>
@@ -55,7 +37,8 @@ const int DEBOUNCE_MS = 20;      // a press must last this long to count
 const int RELEASE_MS  = 150;     // a release must last this long before the next press
 const int PAUSE_MS    = 1000;    // pause after a correct answer
 const int IDLE_MS     = 300;     // everything must be still this long before a prompt
-const int SCREEN_MS   = 2000;    // how long the level and game over screens stay up
+const int SCREEN_MS   = 2000;    // how long the level complete and game over screens stay up
+const int READY_MS    = 1500;    // how long "Get ready!" stays up before the first prompt
 const int FAILED_MS   = 1500;    // how long "Level Failed" stays up
 
 // Sound files' type: "OGG" or "WAV"
@@ -66,7 +49,9 @@ const char* SOUND_TYPE = "OGG";
 const bool DEBUG_SENSORS = false;
 
 // Screen and fonts
-U8G2_SSD1309_128X64_NONAME0_1_HW_I2C display(U8G2_R0, U8X8_PIN_NONE);   // 2.42" OLED
+// U8G2_R2 turns everything 180 degrees because the screen is mounted upside down.
+// (U8G2_R0 = normal way up)
+U8G2_SSD1309_128X64_NONAME0_1_HW_I2C display(U8G2_R2, U8X8_PIN_NONE);   // 2.42" OLED
 const uint8_t* FONT_BIG    = u8g2_font_logisoso22_tr;
 const uint8_t* FONT_MEDIUM = u8g2_font_helvB14_tr;
 const uint8_t* FONT_SMALL  = u8g2_font_6x10_tr;
@@ -260,17 +245,13 @@ float readAcceleration() {
   return sqrt(sq(x * scale) + sq(y * scale) + sq(z * scale));
 }
 
-// Measures the resting acceleration. Starts over if the device moves.
+// Measures the resting acceleration (takes half a second). If the device moves, it tries
+// again, up to 3 times, then just uses normal gravity so the game never gets stuck here.
 void calibrate() {
-  bool moved = false;
   unsigned long seed = 0;
-  do {
-    if (moved) {
-      showScreen(F("Hold still"), FONT_MEDIUM, 26, F("Set it down, please"), FONT_SMALL, 48);
-    } else {
-      showScreen(F("Hold still"), FONT_MEDIUM, 26, F("Calibrating..."), FONT_SMALL, 48);
-    }
-    delay(1000);
+  baseline = 9.81;                               // normal gravity, used if it never holds still
+  showScreen(F("Hold still"), FONT_MEDIUM, 26, F("Calibrating..."), FONT_SMALL, 48);
+  for (int attempt = 1; attempt <= 3; attempt++) {
     float sum = 0;
     float lowest = 100;
     float highest = 0;
@@ -282,10 +263,15 @@ void calibrate() {
       seed = seed * 31 + (long)(a * 1000);   // sensor noise makes a good random seed
       delay(5);
     }
-    baseline = sum / 100;
-    moved = highest - lowest > 1.0;
-    if (moved) say(F("Moved, calibrating again"));
-  } while (moved);
+    if (highest - lowest <= 1.0) {             // it was still
+      baseline = sum / 100;
+      break;
+    }
+    if (attempt < 3) {
+      say(F("Moved, calibrating again"));
+      showScreen(F("Hold still"), FONT_MEDIUM, 26, F("Set it down, please"), FONT_SMALL, 48);
+    }
+  }
   randomSeed(seed);
   Serial.print(F("Calibrated: "));
   Serial.println(baseline);
@@ -437,8 +423,17 @@ void startLevel() {
   taskCount = 0;
   say("Level " + String(level) + ", time limit " + String(TASK_TIME[level - 1]) + " ms");
   showScreen(levelText(), FONT_BIG, 30, F("Get ready!"), FONT_MEDIUM, 58);
-  pauseTime = SCREEN_MS;
+  pauseTime = READY_MS;
   goTo(SHOW_PROMPT);
+}
+
+// Used by the start screen and "Play again?"
+void startNewGame() {
+  setButtonLeds(false);
+  level = 1;
+  score = 0;
+  say(F("New game"));
+  startLevel();
 }
 
 void startPrompt() {
@@ -521,14 +516,16 @@ void loop() {
 
     case CALIBRATE:
       calibrate();
+      say(F("Press WHITE to start"));
+      showScreen(F("Shake Twist Whack"), FONT_SMALL, 12,
+                 F("Press WHITE"), FONT_MEDIUM, 38,
+                 F("to start"), FONT_SMALL, 56);
       goTo(NEW_GAME);
       break;
 
-    case NEW_GAME:
-      level = 1;
-      score = 0;
-      say(F("New game"));
-      startLevel();
+    case NEW_GAME:                              // start screen: the WHITE button blinks
+      digitalWrite(LED_PINS[WHITE_BUTTON], timeInState() % 1000 < 500);
+      if (pressedButton == WHITE_BUTTON) startNewGame();
       break;
 
     case SHOW_PROMPT: {
@@ -623,9 +620,8 @@ void loop() {
         }
       } else if (pressedButton == WHITE_BUTTON) {
         say(F("Restart"));
-        setButtonLeds(false);
         askedPlayAgain = false;
-        goTo(NEW_GAME);
+        startNewGame();
       } else if (twisted) {
         say(F("Quit"));
         setButtonLeds(false);
